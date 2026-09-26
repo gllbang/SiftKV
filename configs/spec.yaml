@@ -1,0 +1,134 @@
+hardware:
+  gpu_name_contains: "RTX 4090 D"
+  cuda: "12.6"
+  attention_backend: "FLASHINFER"
+
+execution:
+  task_timeout_s: 43200
+  max_retries: 2
+  gpu_idle_threshold_mb: 1024
+  gpu_wait_timeout_s: 120
+
+models:
+  generator_1p5b: checkpoints/Qwen2.5-Math-1.5B-Instruct
+  generator_7b: checkpoints/Qwen2.5-Math-7B-Instruct
+  verifier_7b: checkpoints/math-shepherd-mistral-7b-prm
+  verifier_1p5b: checkpoints/Skywork-o1-Open-PRM-Qwen-2.5-1.5B
+
+model_regimes:
+  verifier_heavy:
+    generator: generator_1p5b
+    verifier: verifier_7b
+    generator_memory: 0.30
+    verifier_memory: 0.30
+    workspace_mb: 64
+  balanced:
+    generator: generator_1p5b
+    verifier: verifier_1p5b
+    generator_memory: 0.30
+    verifier_memory: 0.30
+    workspace_mb: 128
+  generator_heavy:
+    generator: generator_7b
+    verifier: verifier_1p5b
+    generator_memory: 0.72
+    verifier_memory: 0.18
+    workspace_mb: 128
+
+datasets:
+  aime2024:
+    path: data/aime2024.jsonl
+    rows: 30
+  aime2025:
+    path: data/aime2025.jsonl
+    rows: 30
+  math500:
+    path: data/math500.jsonl
+    rows: 500
+  olympiadbench_math:
+    path: data/olympiadbench_math.jsonl
+    rows: 675
+
+common:
+  seeds: [42, 43, 44]
+  beam_width: 4
+  iterations: 10
+  max_tokens: 2048
+  temperature: 0.8
+  top_p: 1.0
+  stop: "\n\n"
+  aggregation: last
+  batch_size: 1
+  lookahead: 0
+  arena_pages: 512
+  wave_token_capacity: 4096
+  workspace_mb: 64
+  lmcache_wave_token_capacity: 2048
+  lmcache_capacity_gb: 8.0
+  continuation_payload_budget_gb: 4.0
+  exact_refiner: trie
+
+experiments:
+  E1:
+    methods: [vllm_tts, baseline, native_step_ledger, lmcache, siftkv]
+    budgets: [32, 64, 128, 256, 512]
+    accuracy_datasets: [aime2024, aime2025]
+    core_datasets: [aime2024, aime2025, math500, olympiadbench_math]
+  E2:
+    methods: [baseline, siftkv]
+    searches: [beam_search, dvts, dynamic_branching, vg_search]
+    datasets: [aime2024, aime2025]
+    budgets: [32, 64, 128, 256, 512]
+    dvts_siftkv_wave_token_capacity: 2048
+  E3:
+    methods: [baseline, siftkv]
+    datasets: [aime2024, aime2025]
+    regimes: [verifier_heavy, balanced, generator_heavy]
+    budgets: [32, 64, 128, 256]
+  E4:
+    source_group: E1
+    source_purpose: E1-A five-method AIME system matrix
+    pass_k: [1, 4, 16, 32, 64, n]
+  E5:
+    methods: [baseline, siftkv]
+    datasets: [aime2024, aime2025]
+    budget: 128
+    iterations: [2, 4, 6, 8, 10]
+    beam_widths: [2, 4, 8]
+  E6:
+    methods: [baseline, siftkv, no_continuation_ledger, store_all, recompute_winners, no_ancestry_coalescing]
+    datasets: [aime2024, aime2025]
+    budgets: [64, 128, 256]
+    wave_token_capacity: 2048
+    generator_memory: 0.25
+  E7:
+    datasets: [aime2024, aime2025]
+    budgets: [128, 512]
+    arena_pages: [256, 384, 512]
+    wave_token_capacities: [1024, 2048, 4096]
+    workspace_mb: [32, 64, 128]
+    resource_exhaustion_workspace_mb: 32
+  E8:
+    histories: [256, 512, 1024, 2048, 3072]
+    suffixes: [16, 32, 64, 128, 256]
+    candidates: [32, 64, 128, 256, 512]
+    survivor_ratios: ["1/2", "1/4", "1/8"]
+    arena_pages: 512
+    workspace_mb: 64
+    wave_token_capacity: 4096
+    max_batch_tokens: 8192
+    warmups: 10
+    repeats: 50
+    bootstrap_samples: 10000
+    seed: 17
+    cell_count: 19
+    shards: 3
+    topology:
+      history: 256
+      suffix: 16
+      siblings: 32
+      survivors: 32
+      round_two_survivors: 16
+      arena_pages: 128
+      workspace_mb: 64
+      seed: 23
