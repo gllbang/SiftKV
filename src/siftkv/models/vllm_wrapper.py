@@ -466,25 +466,26 @@ class VerifierVLLMModelWrapper(BaseVLLMModelWrapper):
             "math-shepherd-mistral-7b-prm"
         )
         model_config = dict(self.config.verifier_vllm_config)
+        apc_ledger = self.config.apc_ledger
+        native_step_ledger = getattr(self.config, "native_step_ledger", False)
+        if apc_ledger and native_step_ledger:
+            raise ValueError("select either marker LAST or native STEP scoring")
         if is_math_shepherd:
             model_config["hf_overrides"] = {
                 **model_config.get("hf_overrides", {}),
                 "architectures": [MATH_SHEPHERD_ARCHITECTURE],
                 "num_labels": 2,
             }
-            native_step_ledger = getattr(
-                self.config, "native_step_ledger", False
-            )
             cache_aware_step = native_step_ledger
             override_pooler_config = {
                 "pooling_type": (
                     "LAST"
-                    if cache_aware_step
+                    if cache_aware_step or apc_ledger
                     else "STEP"
                 ),
                 "softmax": True,
             }
-            if not cache_aware_step:
+            if not (cache_aware_step or apc_ledger):
                 override_pooler_config["step_tag_id"] = (
                     MATH_SHEPHERD_STEP_TAG_ID
                 )
@@ -496,12 +497,39 @@ class VerifierVLLMModelWrapper(BaseVLLMModelWrapper):
                 model_config["worker_cls"] = (
                     "siftkv.native_step_pooling.CacheAwareStepPoolingWorker"
                 )
-        elif getattr(self.config, "native_step_ledger", False):
+        elif native_step_ledger:
             raise ValueError(
                 "native STEP ledger currently supports Math-Shepherd only"
             )
+        elif apc_ledger:
+            if not model_name.endswith((
+                "Skywork-o1-Open-PRM-Qwen-2.5-1.5B",
+                "Skywork-o1-Open-PRM-Qwen-2.5-7B",
+            )):
+                raise ValueError("marker LAST scoring does not support this PRM")
+            override_pooler_config = {
+                "pooling_type": "LAST",
+                "normalize": False,
+                "softmax": False,
+            }
         else:
             override_pooler_config = None
+        if apc_ledger:
+            if not model_config.get("enable_prefix_caching"):
+                raise ValueError("marker LAST scoring requires prefix caching")
+            if is_math_shepherd:
+                # V0 APC rejects Mistral's sliding window. Scoring inputs are
+                # capped at 4096 tokens, so disabling its 4096-token window
+                # does not remove any attention available to these requests.
+                if model_config.get("max_model_len", 4096) > 4096:
+                    raise ValueError("Math-Shepherd APC supports up to 4096 tokens")
+                model_config.setdefault("max_model_len", 4096)
+                model_config["disable_sliding_window"] = True
+            # V0 pooling otherwise indexes cache-miss hidden states using the
+            # full prompt length, which is incorrect after an APC hit.
+            model_config["worker_cls"] = (
+                "siftkv.native_step_pooling.CacheAwareStepPoolingWorker"
+            )
         return {
             **model_config,
             "enable_sleep_mode": self.enable_sleep_mode,

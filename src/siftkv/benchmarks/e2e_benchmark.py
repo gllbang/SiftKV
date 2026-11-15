@@ -179,7 +179,7 @@ def build_configs(
             "gpu_memory_utilization": args.verifier_memory,
             "tensor_parallel_size": 1,
             "swap_space": 0,
-            "enable_prefix_caching": args.mode != "baseline",
+            "enable_prefix_caching": True,
             "enforce_eager": True,
             "seed": args.seed,
             "disable_log_stats": False,
@@ -191,7 +191,7 @@ def build_configs(
         spec_beam_extension=args.full_fasttts,
         offload_enabled=False,
         prefix_aware_scheduling=args.full_fasttts,
-        apc_ledger=False,
+        apc_ledger=args.mode in {"vllm_tts", "baseline"},
         native_step_ledger=args.mode == "native_step_ledger",
         siftkv=SiftKVConfig(
             enabled=args.mode not in {

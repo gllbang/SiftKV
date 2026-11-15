@@ -1,4 +1,4 @@
-"""Cache-aware vLLM V0 STEP pooling for Math-Shepherd."""
+"""Cache-aware vLLM V0 pooling for marker LAST and native STEP scoring."""
 
 from __future__ import annotations
 

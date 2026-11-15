@@ -47,6 +47,7 @@ from .generator_engine_compat import GeneratorLLMEngineV1
 from .verifier_engine import VerifierLLMEngine
 
 from .reward_utils import prepare_input, sigmoid
+from .apc_scoring import score_marker_prefixes
 from .math_shepherd_vllm import (
     MATH_SHEPHERD_ARCHITECTURE,
     register_math_shepherd_model,
@@ -58,23 +59,6 @@ logger = init_logger(__name__)
 
 APC_LEDGER_REQUEST_BATCH_SIZE = 32
 APC_LEDGER_REQUEST_TOKEN_BUDGET = 16384
-
-
-def _batch_apc_prefixes(prefixes):
-    batch = []
-    token_count = 0
-    for prefix in prefixes:
-        if batch and (
-            len(batch) >= APC_LEDGER_REQUEST_BATCH_SIZE
-            or token_count + len(prefix) > APC_LEDGER_REQUEST_TOKEN_BUDGET
-        ):
-            yield batch
-            batch = []
-            token_count = 0
-        batch.append(prefix)
-        token_count += len(prefix)
-    if batch:
-        yield batch
 
 
 def _batch_native_step_records(records):
@@ -210,6 +194,13 @@ class TTSLLM(LLM):
         logger.info(f"Prefix-aware scheduling enabled: {prefix_aware_scheduling}")
         self.llm_engine = engine_cls.from_engine_args(
             engine_args=engine_args, usage_context=UsageContext.LLM_CLASS)
+        if apc_ledger and not self.llm_engine.cache_config.enable_prefix_caching:
+            raise RuntimeError(
+                "PRM prefix caching was requested but disabled by vLLM; "
+                "marker scoring requires LAST pooling and a compatible model"
+            )
+        if apc_ledger:
+            logger.info("PRM marker LAST scoring initialized with prefix caching enabled")
         if spec_beam_extension and isinstance(self.llm_engine, (GeneratorLLMEngine, GeneratorLLMEngineV1)):
             self.llm_engine.enable_spec_beam_extension()
         # if prefix_aware_scheduling:
@@ -626,10 +617,15 @@ class TTSLLM(LLM):
             raise NotImplementedError(f"score_outputs not implemented for model_path: {self.model_path}")
 
     def score_outputs_exact(self, questions, outputs, system_prompt, **kwargs):
-        """Score through the model-native path without consulting score ledgers."""
-        # Exact cutoff scoring must not inherit the execution shape of the
-        # approximate APC request that immediately preceded it.
+        """Recompute reference scores without consulting prior score ledgers."""
+        # Reference cutoff scoring starts from a fresh KV cache and does not
+        # reuse marker scores from the preceding scoring request.
         self.reset_prefix_cache()
+        if self.apc_ledger:
+            return self._score_outputs_apc_ledger(
+                questions, outputs, system_prompt,
+                use_score_ledger=False, **kwargs
+            )
         model_name = self.model_path.rstrip("/")
         if model_name.endswith("math-shepherd-mistral-7b-prm"):
             return self._score_outputs_math_shepherd(
@@ -683,38 +679,68 @@ class TTSLLM(LLM):
         return scores
 
     def _score_outputs_apc_ledger(
-        self, questions, outputs, system_prompt, **kwargs
+        self, questions, outputs, system_prompt, *, use_score_ledger=True, **kwargs
     ):
-        """Fall back exactly when native APC cannot support the PRM pooler."""
+        """Score marker-ending prefixes with LAST pooling and native APC."""
         model_name = self.model_path.rstrip("/")
-        if model_name.endswith("math-shepherd-mistral-7b-prm"):
-            scores = self._score_outputs_math_shepherd(
-                questions, outputs, system_prompt, **kwargs
-            )
-        elif model_name.endswith((
+        is_math_shepherd = model_name.endswith("math-shepherd-mistral-7b-prm")
+        is_skywork = model_name.endswith((
             "Skywork-o1-Open-PRM-Qwen-2.5-1.5B",
             "Skywork-o1-Open-PRM-Qwen-2.5-7B",
-        )):
-            scores = self._score_outputs_skywork(
-                questions, outputs, system_prompt, **kwargs
-            )
-        else:
+        ))
+        if not (is_math_shepherd or is_skywork):
             raise NotImplementedError(
                 f"APC scoring is not implemented for model_path: {self.model_path}"
             )
+        tokenizer = self.get_tokenizer()
+        trajectories = []
+        for question, candidates in zip(questions, outputs, strict=True):
+            candidate_prefixes = []
+            for candidate in candidates:
+                if is_math_shepherd:
+                    prompt = system_prompt + "\n" + question + "\n"
+                    marked = candidate.replace("\n\n", " ки\n\n")
+                    if not marked.endswith("\n\n"):
+                        marked += " ки"
+                    token_ids = tokenizer.encode(
+                        f"{prompt} {marked}", truncation=True, max_length=4096
+                    )
+                    offsets = [
+                        i for i, token_id in enumerate(token_ids)
+                        if token_id == 12902
+                    ]
+                else:
+                    token_ids, _, reward_flags = prepare_input(
+                        question, candidate, tokenizer=tokenizer,
+                        step_token="\n\n",
+                    )
+                    offsets = [i for i, flag in enumerate(reward_flags) if flag]
+                candidate_prefixes.append([
+                    tuple(token_ids[:offset + 1]) for offset in offsets
+                ])
+            trajectories.append(candidate_prefixes)
 
-        stats = self._apc_runtime_stats
-        marker_count = sum(
-            len(candidate_scores)
-            for question_scores in scores
-            for candidate_scores in question_scores
+        def encode_prefixes(prefixes):
+            request_outputs = self.encode([
+                TokensPrompt(prompt_token_ids=list(prefix)) for prefix in prefixes
+            ], **kwargs)
+            values = []
+            for request_output in request_outputs:
+                data = request_output.outputs.data
+                if data.ndim != 1 or len(data) != (2 if is_math_shepherd else 1):
+                    raise RuntimeError("PRM marker scoring requires LAST output")
+                value = float(data[0])
+                values.append(value if is_math_shepherd else sigmoid(value))
+            return values
+
+        ledger = self._apc_score_ledger if use_score_ledger else {}
+        scores, stats = score_marker_prefixes(
+            trajectories, ledger, encode_prefixes,
+            batch_size=APC_LEDGER_REQUEST_BATCH_SIZE,
+            token_budget=APC_LEDGER_REQUEST_TOKEN_BUDGET,
         )
-        stats["apc_markers_requested"] += marker_count
-        stats["apc_unique_marker_requests"] += marker_count
-        stats["apc_strict_fallback_requests"] = (
-            stats.get("apc_strict_fallback_requests", 0)
-            + sum(len(candidates) for candidates in outputs)
-        )
+        for name, value in stats.items():
+            self._apc_runtime_stats[name] += value
         return scores
 
     def _score_outputs_native_step_ledger(

@@ -211,7 +211,7 @@ class FastTTSConfig:
     spec_beam_extension: bool = False  # Enable speculative beam extension for better performance
     offload_enabled: bool = False  # Enable offloading for memory management
     prefix_aware_scheduling: bool = False  # Enable prefix-aware scheduling for request batching
-    apc_ledger: bool = False  # APC comparison with exact fallback for STEP PRMs
+    apc_ledger: bool = False  # LAST pooling at reward markers with native APC
     native_step_ledger: bool = False  # Whole-prompt APC plus suffix STEP scores
     siftkv: SiftKVConfig = field(default_factory=SiftKVConfig)
     
