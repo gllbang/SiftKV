@@ -5,8 +5,11 @@ SiftKV implements selection-conditioned KV-cache reuse for verifier-guided langu
 ## Setup
 
 ```bash
-python -m venv .venv
+python3.11 -m venv .venv
 . .venv/bin/activate
+
+SiftKV requires Python 3.11 (`>=3.11,<3.12`).
+
 pip install -r requirements.txt
 pip install -e .
 ```
