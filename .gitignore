@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local models and datasets
+checkpoints/
+datasets/
+
+# Experiment outputs and caches
+results/
+artifacts/
+logs/
+tmp/
+.cache/
+*.log
