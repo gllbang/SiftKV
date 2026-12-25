@@ -2,14 +2,6 @@
 
 SiftKV implements selection-conditioned KV-cache reuse for verifier-guided language-model continuation.
 
-## Relation to FastTTS
-
-SiftKV includes a FastTTS-compatible baseline and selected adapted components for comparison. The related paper and artifact are [*FastTTS: Accelerating Test-Time Scaling for Edge LLM Reasoning*](https://doi.org/10.5281/zenodo.17943373) by Mark Cheney. Adapted source files retain their original attribution and license notices. See [NOTICE.md](NOTICE.md) for the license boundaries.
-
-## License
-
-Original code in this repository is licensed under MIT. Files with their own license or copyright notices retain those terms.
-
 ## Setup
 
 ```bash
