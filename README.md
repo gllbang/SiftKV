@@ -2,6 +2,10 @@
 
 SiftKV implements selection-conditioned KV-cache reuse for verifier-guided language-model continuation.
 
+## Paper
+
+[OpenReview](https://openreview.net/forum?id=jftJSgj4pU)
+
 ## Setup
 
 SiftKV requires Python 3.11 (`>=3.11,<3.12`).
